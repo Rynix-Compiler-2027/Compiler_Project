@@ -10,7 +10,7 @@ namespace JASON_Compiler
     public class Node
     {
         public List<Node> Children = new List<Node>();
-        //lexeme
+
         public string Name;
         public Node(string N)
         {
@@ -25,6 +25,7 @@ namespace JASON_Compiler
         public Node root;
 
         // Position of the last reported error. Used so that one bad token
+        // produces ONE error message instead of a chain of follow-up errors.
         int lastErrorPos = -1;
 
         public Node StartParsing(List<Token> TokenStream)
@@ -38,15 +39,20 @@ namespace JASON_Compiler
 
             return root;
         }
-        // HELPERS functions
 
-        // Lookahead/lookup technique
+        // ------------------------------------------------------------------
+        // HELPERS
+        // ------------------------------------------------------------------
+
+        // Lookahead: is the current token of the given class?
         bool Is(Token_Class t)
         {
             return InputPointer < TokenStream.Count &&
                    TokenStream[InputPointer].token_type == t;
         }
 
+        // Adds a child to its parent. A null child (a part that had an error)
+        // is simply not added, and parsing carries on.
         bool Add(Node parent, Node child)
         {
             if (child == null)
@@ -55,6 +61,8 @@ namespace JASON_Compiler
             return true;
         }
 
+        // Core error reporting: ONE error per token position, so a single
+        // mistake does not produce a chain of follow-up errors.
         void ReportError(string message)
         {
             if (InputPointer == lastErrorPos)
@@ -62,6 +70,8 @@ namespace JASON_Compiler
             lastErrorPos = InputPointer;
             Errors.Error_List.Add(message + "\r\n");
         }
+
+        // Text of the current token for error messages.
         string Found()
         {
             if (InputPointer < TokenStream.Count)
@@ -69,6 +79,7 @@ namespace JASON_Compiler
             return "end of input";
         }
 
+        // Readable name of a token class for error messages.
         string Pretty(Token_Class t)
         {
             switch (t)
@@ -106,32 +117,44 @@ namespace JASON_Compiler
             }
         }
 
+        // Reports "Expected <something> but found <current token>".
         void SyntaxError(string expected)
         {
             ReportError("Parsing Error: Expected " + expected + " but found " + Found());
         }
 
+        // FIRST(TopLevel) = { var, val, fun, class }
         bool IsTopLevelStart()
         {
             return Is(Token_Class.Variable) || Is(Token_Class.Val) ||
                    Is(Token_Class.Fun) || Is(Token_Class.Class);
         }
 
+        // FIRST(Statement) = { var, val, Identifier, if, while, for,
+        //                      return, print }
+        // (break / continue are NOT here: they only start a statement inside a loop)
         bool IsStatementStart()
         {
             return Is(Token_Class.Variable) || Is(Token_Class.Val) ||
                    Is(Token_Class.Identifier) || Is(Token_Class.If) ||
                    Is(Token_Class.While) || Is(Token_Class.For) ||
-                   Is(Token_Class.Return) || Is(Token_Class.Break) ||
-                   Is(Token_Class.Continue) || Is(Token_Class.Print);
+                   Is(Token_Class.Return) || Is(Token_Class.Print);
         }
 
+        // FIRST(LoopBodyStatement) = FIRST(Statement) + { break, continue }
+        bool IsLoopStatementStart()
+        {
+            return IsStatementStart() || Is(Token_Class.Break) || Is(Token_Class.Continue);
+        }
+
+        // FIRST(ClassMember) = { var, fun, init }
         bool IsClassMemberStart()
         {
             return Is(Token_Class.Variable) || Is(Token_Class.Fun) ||
                    Is(Token_Class.Init);
         }
 
+        // FIRST(Expression)
         bool IsExpressionStart()
         {
             return Is(Token_Class.MinusOp) ||
@@ -150,9 +173,18 @@ namespace JASON_Compiler
                    Is(Token_Class.LessThanOrEqualOp) || Is(Token_Class.GreaterThanOrEqualOp);
         }
 
+        // ------------------------------------------------------------------
+        // Program -> TopLevel Program | epsilon
+        // TopLevel -> VariableDeclaration | ConstantDeclaration
+        //           | FunctionDeclaration | ClassDeclaration
+        // ------------------------------------------------------------------
         Node Program()
         {
             Node node = new Node("Program");
+
+            // InputPointer is 0 only on the very first call of a parsing run
+            // (every later call comes after at least one token was consumed),
+            // so this resets the error tracking for each new run.
             if (InputPointer == 0)
                 lastErrorPos = -1;
 
@@ -188,6 +220,9 @@ namespace JASON_Compiler
             else
             {
                 SyntaxError("'var', 'val', 'fun' or 'class'");
+
+                // Recovery: skip the bad token, then everything up to the
+                // next token that can start a top-level declaration.
                 InputPointer++;
                 while (InputPointer < TokenStream.Count && !IsTopLevelStart())
                     InputPointer++;
@@ -197,7 +232,11 @@ namespace JASON_Compiler
 
             return node;
         }
-
+        // Variable / Constant Declarations
+        // VariableDeclaration -> var Identifier VarTail
+        // VarTail             -> : Type InitOpt | = Expression
+        // InitOpt             -> = Expression | epsilon
+        // ConstantDeclaration -> val Identifier : Type = Expression
         Node VariableDeclaration()
         {
             Node node = new Node("VariableDeclaration");
@@ -242,9 +281,14 @@ namespace JASON_Compiler
                 Add(node, match(Token_Class.AssignOp));
                 Add(node, Expression());
             }
+            // A token that starts a value (a literal, '(', '[', '-', new, input ...)
+            // can never legally follow a declaration, so the '=' was forgotten.
+            // (Identifier is excluded: it may start the next statement.)
             else if (IsExpressionStart() && !Is(Token_Class.Identifier))
             {
                 SyntaxError("'=' before the initial value");
+
+                // Recovery: parse the value as if '=' had been written.
                 Add(node, Expression());
             }
             // else epsilon
@@ -266,6 +310,9 @@ namespace JASON_Compiler
             return node;
         }
 
+        // ------------------------------------------------------------------
+        // Type -> Int | Float | Bool | Char | String | Array < Type > | Identifier
+        // ------------------------------------------------------------------
         Node Type()
         {
             Node node = new Node("Type");
@@ -300,6 +347,14 @@ namespace JASON_Compiler
             return node;
         }
 
+        // ------------------------------------------------------------------
+        // Functions
+        // FunctionDeclaration -> fun Identifier ( ParameterList ) : ReturnTypeValue Block
+        // ReturnTypeValue     -> Type | Void
+        // ParameterList       -> Parameter ParameterTail | epsilon
+        // ParameterTail       -> , Parameter ParameterTail | epsilon
+        // Parameter           -> Identifier : Type
+        // ------------------------------------------------------------------
         Node FunctionDeclaration()
         {
             Node node = new Node("FunctionDeclaration");
@@ -372,6 +427,15 @@ namespace JASON_Compiler
             return node;
         }
 
+        // ------------------------------------------------------------------
+        // Classes
+        // ClassDeclaration       -> class Identifier { ClassMemberList }
+        // ClassMemberList        -> ClassMember ClassMemberList | epsilon
+        // ClassMember            -> FieldDeclaration | FunctionDeclaration
+        //                         | ConstructorDeclaration
+        // FieldDeclaration       -> var Identifier : Type
+        // ConstructorDeclaration -> init ( ParameterList ) Block
+        // ------------------------------------------------------------------
         Node ClassDeclaration()
         {
             Node node = new Node("ClassDeclaration");
@@ -389,6 +453,8 @@ namespace JASON_Compiler
         {
             Node node = new Node("ClassMemberList");
 
+            // Recovery: junk inside the class body is reported and skipped
+            // up to the next member, the closing '}' or a new class.
             if (!IsClassMemberStart() && InputPointer < TokenStream.Count &&
                 !Is(Token_Class.RBrace) && !Is(Token_Class.Class))
             {
@@ -459,6 +525,9 @@ namespace JASON_Compiler
 
             return node;
         }
+        // Blocks and Statements
+        // Block         -> { StatementList }
+        // StatementList -> Statement StatementList | epsilon
         Node Block()
         {
             Node node = new Node("Block");
@@ -476,16 +545,25 @@ namespace JASON_Compiler
             return node;
         }
 
-        Node StatementList()
+        // Recovery helper: a token that can neither start a statement nor close
+        // the block is reported and skipped, up to the next statement, the
+        // closing '}', or a token that starts a new declaration.
+        // inLoop = true when we are inside a loop body (break / continue are
+        // valid statements there).
+        // ('else' is left alone: it means the block before it was not closed,
+        //  and Block reports that.)
+        void SkipJunkInBlock(bool inLoop)
         {
-            Node node = new Node("StatementList");
-
-            if (!IsStatementStart() && InputPointer < TokenStream.Count &&
+            if (!(inLoop ? IsLoopStatementStart() : IsStatementStart()) &&
+                InputPointer < TokenStream.Count &&
                 !Is(Token_Class.RBrace) && !Is(Token_Class.Fun) &&
                 !Is(Token_Class.Class) && !Is(Token_Class.Init) &&
                 !Is(Token_Class.Else))
             {
-                if (Is(Token_Class.RParenthesis))
+                if (Is(Token_Class.Break) || Is(Token_Class.Continue))
+                    ReportError("Parsing Error: '" + TokenStream[InputPointer].lex
+                        + "' is only allowed inside a loop (while / for)");
+                else if (Is(Token_Class.RParenthesis))
                     ReportError("Parsing Error: Unmatched ')' : there is no '(' for it");
                 else if (Is(Token_Class.RBracket))
                     ReportError("Parsing Error: Unmatched ']' : there is no '[' for it");
@@ -493,16 +571,28 @@ namespace JASON_Compiler
                     ReportError("Parsing Error: Unexpected " + Found() + " : expected a statement or '}'");
 
                 InputPointer++;
-                while (InputPointer < TokenStream.Count && !IsStatementStart() &&
+                while (InputPointer < TokenStream.Count &&
+                       !(inLoop ? IsLoopStatementStart() : IsStatementStart()) &&
                        !Is(Token_Class.RBrace) && !Is(Token_Class.Fun) &&
                        !Is(Token_Class.Class) && !Is(Token_Class.Init) &&
                        !Is(Token_Class.Else))
                     InputPointer++;
             }
+        }
+
+        // StatementList -> Statement StatementList | epsilon
+        Node StatementList()
+        {
+            Node node = new Node("StatementList");
+
+            SkipJunkInBlock(false);
 
             if (IsStatementStart())
             {
+                int before = InputPointer;
                 Add(node, Statement());
+                if (InputPointer == before)   // safety net: never loop without consuming
+                    InputPointer++;
                 Add(node, StatementList());
             }
             // else epsilon
@@ -510,9 +600,144 @@ namespace JASON_Compiler
             return node;
         }
 
+        // Statement -> NonLoopStatement
         Node Statement()
         {
             Node node = new Node("Statement");
+
+            if (InputPointer >= TokenStream.Count)
+            {
+                SyntaxError("a statement");
+                return null;
+            }
+
+            Add(node, NonLoopStatement());
+
+            return node;
+        }
+
+        // NonLoopStatement -> VariableDeclaration | ConstantDeclaration
+        //                   | IdentifierStatement | IfStatement | ForStatement
+        //                   | WhileStatement | ReturnStatement | PrintStatement
+        Node NonLoopStatement()
+        {
+            Node node = new Node("NonLoopStatement");
+
+            Token_Class current = TokenStream[InputPointer].token_type;
+
+            if (current == Token_Class.Variable)
+            {
+                Add(node, VariableDeclaration());
+            }
+            else if (current == Token_Class.Val)
+            {
+                Add(node, ConstantDeclaration());
+            }
+            else if (current == Token_Class.Identifier)
+            {
+                Add(node, IdentifierStatement());
+            }
+            else if (current == Token_Class.If)
+            {
+                Add(node, IfStatement());
+            }
+            else if (current == Token_Class.For)
+            {
+                Add(node, ForStatement());
+            }
+            else if (current == Token_Class.While)
+            {
+                Add(node, WhileStatement());
+            }
+            else if (current == Token_Class.Return)
+            {
+                Add(node, ReturnStatement());
+            }
+            else if (current == Token_Class.Print)
+            {
+                Add(node, PrintStatement());
+            }
+            else
+            {
+                SyntaxError("a statement");
+                return null;
+            }
+
+            return node;
+        }
+
+        // LoopStatement -> BreakStatement | ContinueStatement
+        Node LoopStatement()
+        {
+            Node node = new Node("LoopStatement");
+
+            if (Is(Token_Class.Break))
+            {
+                Add(node, BreakStatement());
+            }
+            else if (Is(Token_Class.Continue))
+            {
+                Add(node, ContinueStatement());
+            }
+            else
+            {
+                SyntaxError("'break' or 'continue'");
+                return null;
+            }
+
+            return node;
+        }
+
+        // ------------------------------------------------------------------
+        // Loop bodies (the ONLY place where break / continue are allowed)
+        // LoopBlock         -> { LoopStatementList }
+        // LoopStatementList -> LoopBodyStatement LoopStatementList | epsilon
+        // LoopBodyStatement -> VariableDeclaration | ConstantDeclaration
+        //                    | IdentifierStatement | LoopIfStatement
+        //                    | ForStatement | WhileStatement | ReturnStatement
+        //                    | PrintStatement | LoopStatement
+        // LoopIfStatement   -> if Expression LoopBlock LoopElseClause
+        // LoopElseClause    -> else LoopBlock | epsilon
+        // ------------------------------------------------------------------
+        Node LoopBlock()
+        {
+            Node node = new Node("LoopBlock");
+
+            Add(node, match(Token_Class.LBrace));
+            Add(node, LoopStatementList());
+
+            if (Is(Token_Class.RBrace))
+                Add(node, match(Token_Class.RBrace));
+            else if (Is(Token_Class.Else))
+                ReportError("Parsing Error: Missing '}' before 'else' (the block before it is not closed)");
+            else
+                ReportError("Parsing Error: Missing '}' to close the block, but found " + Found());
+
+            return node;
+        }
+
+        Node LoopStatementList()
+        {
+            Node node = new Node("LoopStatementList");
+
+            SkipJunkInBlock(true);
+
+            if (IsLoopStatementStart())
+            {
+                int before = InputPointer;
+                Add(node, LoopBodyStatement());
+                if (InputPointer == before)   // safety net: never loop without consuming
+                    InputPointer++;
+                Add(node, LoopStatementList());
+            }
+            // else epsilon
+
+            return node;
+        }
+
+        Node LoopBodyStatement()
+        {
+            Node node = new Node("LoopBodyStatement");
 
             if (InputPointer >= TokenStream.Count)
             {
@@ -536,31 +761,27 @@ namespace JASON_Compiler
             }
             else if (current == Token_Class.If)
             {
-                Add(node, IfStatement());
-            }
-            else if (current == Token_Class.While)
-            {
-                Add(node, WhileStatement());
+                Add(node, LoopIfStatement());
             }
             else if (current == Token_Class.For)
             {
                 Add(node, ForStatement());
             }
+            else if (current == Token_Class.While)
+            {
+                Add(node, WhileStatement());
+            }
             else if (current == Token_Class.Return)
             {
                 Add(node, ReturnStatement());
             }
-            else if (current == Token_Class.Break)
-            {
-                Add(node, BreakStatement());
-            }
-            else if (current == Token_Class.Continue)
-            {
-                Add(node, ContinueStatement());
-            }
             else if (current == Token_Class.Print)
             {
                 Add(node, PrintStatement());
+            }
+            else if (current == Token_Class.Break || current == Token_Class.Continue)
+            {
+                Add(node, LoopStatement());
             }
             else
             {
@@ -571,6 +792,33 @@ namespace JASON_Compiler
             return node;
         }
 
+        Node LoopIfStatement()
+        {
+            Node node = new Node("LoopIfStatement");
+
+            Add(node, match(Token_Class.If));
+            Add(node, Expression());
+            Add(node, LoopBlock());
+            Add(node, LoopElseClause());
+
+            return node;
+        }
+
+        Node LoopElseClause()
+        {
+            Node node = new Node("LoopElseClause");
+
+            if (Is(Token_Class.Else))
+            {
+                Add(node, match(Token_Class.Else));
+                Add(node, LoopBlock());
+            }
+            // else epsilon
+
+            return node;
+        }
+
+        // IfStatement -> if Expression Block ElseClause
         Node IfStatement()
         {
             Node node = new Node("IfStatement");
@@ -583,6 +831,7 @@ namespace JASON_Compiler
             return node;
         }
 
+        // ElseClause -> else Block | epsilon
         Node ElseClause()
         {
             Node node = new Node("ElseClause");
@@ -597,17 +846,19 @@ namespace JASON_Compiler
             return node;
         }
 
+        // WhileStatement -> while Expression LoopBlock
         Node WhileStatement()
         {
             Node node = new Node("WhileStatement");
 
             Add(node, match(Token_Class.While));
             Add(node, Expression());
-            Add(node, Block());
+            Add(node, LoopBlock());
 
             return node;
         }
 
+        // ForStatement -> for Identifier in ForRange
         Node ForStatement()
         {
             Node node = new Node("ForStatement");
@@ -615,26 +866,39 @@ namespace JASON_Compiler
             Add(node, match(Token_Class.For));
             Add(node, match(Token_Class.Identifier));
             Add(node, match(Token_Class.In));
-            Add(node, Expression());
-            Add(node, RangeOpt());
-            Add(node, Block());
+            Add(node, ForRange());
 
             return node;
         }
-        Node RangeOpt()
+
+        // ForRange -> Identifier LoopBlock
+        //           | IntegerLiteral .. IntegerLiteral LoopBlock
+        Node ForRange()
         {
-            Node node = new Node("RangeOpt");
+            Node node = new Node("ForRange");
 
-            if (Is(Token_Class.RangeOp))
+            if (Is(Token_Class.Identifier))
             {
-                Add(node, match(Token_Class.RangeOp));
-                Add(node, Expression());
+                Add(node, match(Token_Class.Identifier));
+                Add(node, LoopBlock());
             }
-            // else epsilon
+            else if (Is(Token_Class.IntegerLiteral))
+            {
+                Add(node, match(Token_Class.IntegerLiteral));
+                Add(node, match(Token_Class.RangeOp));
+                Add(node, match(Token_Class.IntegerLiteral));
+                Add(node, LoopBlock());
+            }
+            else
+            {
+                SyntaxError("an identifier or an integer range (e.g. 1 .. 5)");
+                return null;
+            }
 
             return node;
         }
 
+        // ReturnStatement -> return Expression
         Node ReturnStatement()
         {
             Node node = new Node("ReturnStatement");
@@ -644,6 +908,8 @@ namespace JASON_Compiler
 
             return node;
         }
+
+        // PrintStatement -> print ( Expression )
         Node PrintStatement()
         {
             Node node = new Node("PrintStatement");
@@ -656,6 +922,7 @@ namespace JASON_Compiler
             return node;
         }
 
+        // BreakStatement -> break
         Node BreakStatement()
         {
             Node node = new Node("BreakStatement");
@@ -664,6 +931,8 @@ namespace JASON_Compiler
 
             return node;
         }
+
+        // ContinueStatement -> continue
         Node ContinueStatement()
         {
             Node node = new Node("ContinueStatement");
@@ -672,6 +941,16 @@ namespace JASON_Compiler
 
             return node;
         }
+
+        // ------------------------------------------------------------------
+        // Identifier statements
+        // IdentifierStatement     -> Identifier IdentifierStatementTail
+        // IdentifierStatementTail -> = Expression
+        //                          | . Identifier MemberStmtTail
+        //                          | [ Expression ] = Expression
+        //                          | ( ArgumentList )
+        // MemberStmtTail          -> = Expression | ( ArgumentList )
+        // ------------------------------------------------------------------
         Node IdentifierStatement()
         {
             Node node = new Node("IdentifierStatement");
@@ -711,12 +990,15 @@ namespace JASON_Compiler
                 Add(node, ArgumentList());
                 Add(node, match(Token_Class.RParenthesis));
             }
+            // No statement in the grammar is 'Identifier : ...' except a
+            // declaration, so the 'var' / 'val' keyword is what is missing.
             else if (Is(Token_Class.Colon))
             {
                 ReportError("Parsing Error: Missing 'var' or 'val' before '"
                     + TokenStream[InputPointer - 1].lex
                     + "' : a declaration must start with 'var' or 'val'");
 
+                // Recovery: parse the rest as a declaration  ': Type [= Expression]'
                 Add(node, match(Token_Class.Colon));
                 Add(node, Type());
                 Add(node, InitOpt());
@@ -754,6 +1036,20 @@ namespace JASON_Compiler
             return node;
         }
 
+        // ------------------------------------------------------------------
+        // Expressions
+        // Expression   -> AdditiveExpr RelTail
+        // RelTail      -> RelOp AdditiveExpr | epsilon
+        // RelOp        -> == | != | < | > | <= | >=
+        // AdditiveExpr -> MultExpr AddTail
+        // AddTail      -> AddOp MultExpr AddTail | epsilon
+        // AddOp        -> + | -
+        // MultExpr     -> UnaryExpr MultTail
+        // MultTail     -> MulOp UnaryExpr MultTail | epsilon
+        // MulOp        -> * | / | %
+        // UnaryExpr    -> - SignedNum | Primary
+        // SignedNum    -> IntegerLiteral | FloatLiteral
+        // ------------------------------------------------------------------
         Node Expression()
         {
             Node node = new Node("Expression");
@@ -917,6 +1213,16 @@ namespace JASON_Compiler
             return node;
         }
 
+        // ------------------------------------------------------------------
+        // Primary -> IntegerLiteral | FloatLiteral | StringLiteral
+        //          | CharLiteral | true | false | null | ( Expression )
+        //          | ArrayLiteral | new Identifier ( ArgumentList ) | input ( )
+        //          | Identifier PrimaryIDTail
+        //
+        // PrimaryIDTail     -> ( ArgumentList ) | [ Expression ]
+        //                    | . Identifier PrimaryMemberTail | epsilon
+        // PrimaryMemberTail -> ( ArgumentList ) | epsilon
+        // ------------------------------------------------------------------
         Node Primary()
         {
             Node node = new Node("Primary");
@@ -1016,6 +1322,7 @@ namespace JASON_Compiler
             return node;
         }
 
+        // ArrayLiteral -> [ ArgumentList ]
         Node ArrayLiteral()
         {
             Node node = new Node("ArrayLiteral");
@@ -1027,6 +1334,7 @@ namespace JASON_Compiler
             return node;
         }
 
+        // ArgumentList -> Expression ArgumentTail | epsilon
         Node ArgumentList()
         {
             Node node = new Node("ArgumentList");
@@ -1041,6 +1349,7 @@ namespace JASON_Compiler
             return node;
         }
 
+        // ArgumentTail -> , Expression ArgumentTail | epsilon
         Node ArgumentTail()
         {
             Node node = new Node("ArgumentTail");
@@ -1056,14 +1365,22 @@ namespace JASON_Compiler
             return node;
         }
 
+        // ------------------------------------------------------------------
+        // match (fixed)
+        // - correct token  : consumes it and returns its node
+        // - wrong token    : reports "Expected X but found Y" and returns null.
+        //                    The wrong token is NOT consumed, so the rule that
+        //                    really needs it can still use it.
+        // - end of input   : reports "Expected X but found end of input"
+        // ------------------------------------------------------------------
         public Node match(Token_Class ExpectedToken)
         {
             if (InputPointer < TokenStream.Count &&
                 ExpectedToken == TokenStream[InputPointer].token_type)
             {
-                
-                Node newNode = new Node(ExpectedToken.ToString(), TokenStream[InputPointer].lex);
-                   InputPointer++;
+                InputPointer++;
+                Node newNode = new Node(ExpectedToken.ToString());
+
                 return newNode;
             }
 
