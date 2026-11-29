@@ -10,7 +10,7 @@ namespace JASON_Compiler
     public class Node
     {
         public List<Node> Children = new List<Node>();
-
+        //lexeme
         public string Name;
         public Node(string N)
         {
@@ -24,6 +24,9 @@ namespace JASON_Compiler
         List<Token> TokenStream;
         public Node root;
 
+        // Position of the last reported error. Used so that one bad token
+        int lastErrorPos = -1;
+
         public Node StartParsing(List<Token> TokenStream)
         {
             this.InputPointer = 0;
@@ -35,12 +38,9 @@ namespace JASON_Compiler
 
             return root;
         }
+        // HELPERS functions
 
-        // ------------------------------------------------------------------
-        // HELPERS
-        // ------------------------------------------------------------------
-
-        // Lookahead: is the current token of the given class?
+        // Lookahead/lookup technique
         bool Is(Token_Class t)
         {
             return InputPointer < TokenStream.Count &&
@@ -55,46 +55,86 @@ namespace JASON_Compiler
             return true;
         }
 
-        void SyntaxError(string expected)
+        void ReportError(string message)
+        {
+            if (InputPointer == lastErrorPos)
+                return;
+            lastErrorPos = InputPointer;
+            Errors.Error_List.Add(message + "\r\n");
+        }
+        string Found()
         {
             if (InputPointer < TokenStream.Count)
-                Errors.Error_List.Add("Parsing Error: Expected " + expected + " but found "
-                    + TokenStream[InputPointer].token_type.ToString()
-                    + " ('" + TokenStream[InputPointer].lex + "')\r\n");
-            else
-                Errors.Error_List.Add("Parsing Error: Expected " + expected
-                    + " but reached end of input\r\n");
+                return "'" + TokenStream[InputPointer].lex + "'";
+            return "end of input";
         }
 
-        // FIRST(TopLevel) = { var, val, fun, class }
+        string Pretty(Token_Class t)
+        {
+            switch (t)
+            {
+                case Token_Class.LBrace: return "'{'";
+                case Token_Class.RBrace: return "'}'";
+                case Token_Class.LParenthesis: return "'('";
+                case Token_Class.RParenthesis: return "')'";
+                case Token_Class.LBracket: return "'['";
+                case Token_Class.RBracket: return "']'";
+                case Token_Class.Colon: return "':'";
+                case Token_Class.Comma: return "','";
+                case Token_Class.Dot: return "'.'";
+                case Token_Class.AssignOp: return "'='";
+                case Token_Class.RangeOp: return "'..'";
+                case Token_Class.LessThanOp: return "'<'";
+                case Token_Class.GreaterThanOp: return "'>'";
+                case Token_Class.Variable: return "'var'";
+                case Token_Class.Val: return "'val'";
+                case Token_Class.Fun: return "'fun'";
+                case Token_Class.Class: return "'class'";
+                case Token_Class.If: return "'if'";
+                case Token_Class.Else: return "'else'";
+                case Token_Class.While: return "'while'";
+                case Token_Class.For: return "'for'";
+                case Token_Class.In: return "'in'";
+                case Token_Class.Return: return "'return'";
+                case Token_Class.Init: return "'init'";
+                case Token_Class.New: return "'new'";
+                case Token_Class.Input: return "'input'";
+                case Token_Class.Print: return "'print'";
+                case Token_Class.Break: return "'break'";
+                case Token_Class.Continue: return "'continue'";
+                default: return t.ToString();
+            }
+        }
+
+        void SyntaxError(string expected)
+        {
+            ReportError("Parsing Error: Expected " + expected + " but found " + Found());
+        }
+
         bool IsTopLevelStart()
         {
             return Is(Token_Class.Variable) || Is(Token_Class.Val) ||
                    Is(Token_Class.Fun) || Is(Token_Class.Class);
         }
 
-        // FIRST(Statement)
         bool IsStatementStart()
         {
             return Is(Token_Class.Variable) || Is(Token_Class.Val) ||
                    Is(Token_Class.Identifier) || Is(Token_Class.If) ||
                    Is(Token_Class.While) || Is(Token_Class.For) ||
                    Is(Token_Class.Return) || Is(Token_Class.Break) ||
-                   Is(Token_Class.Continue) || Is(Token_Class.Print) ||
-                   Is(Token_Class.LBrace);
+                   Is(Token_Class.Continue) || Is(Token_Class.Print);
         }
 
-        // FIRST(ClassMember) = { var, fun, init }
         bool IsClassMemberStart()
         {
             return Is(Token_Class.Variable) || Is(Token_Class.Fun) ||
                    Is(Token_Class.Init);
         }
 
-        // FIRST(Expression)
         bool IsExpressionStart()
         {
-            return Is(Token_Class.PlusOp) || Is(Token_Class.MinusOp) ||
+            return Is(Token_Class.MinusOp) ||
                    Is(Token_Class.Identifier) || Is(Token_Class.IntegerLiteral) ||
                    Is(Token_Class.FloatLiteral) || Is(Token_Class.StringLiteral) ||
                    Is(Token_Class.CharLiteral) || Is(Token_Class.True) ||
@@ -110,20 +150,17 @@ namespace JASON_Compiler
                    Is(Token_Class.LessThanOrEqualOp) || Is(Token_Class.GreaterThanOrEqualOp);
         }
 
-        // ------------------------------------------------------------------
-        // Program -> TopLevel Program | epsilon
-        // TopLevel -> VariableDeclaration | ConstantDeclaration
-        //           | FunctionDeclaration | ClassDeclaration
-        // ------------------------------------------------------------------
         Node Program()
         {
             Node node = new Node("Program");
+            if (InputPointer == 0)
+                lastErrorPos = -1;
 
             if (InputPointer >= TokenStream.Count)
                 return node; // epsilon
 
-            if (!Add(node, TopLevel())) return null;
-            if (!Add(node, Program())) return null;
+            Add(node, TopLevel());
+            Add(node, Program());
 
             return node;
         }
@@ -134,40 +171,40 @@ namespace JASON_Compiler
 
             if (Is(Token_Class.Variable))
             {
-                if (!Add(node, VariableDeclaration())) return null;
+                Add(node, VariableDeclaration());
             }
             else if (Is(Token_Class.Val))
             {
-                if (!Add(node, ConstantDeclaration())) return null;
+                Add(node, ConstantDeclaration());
             }
             else if (Is(Token_Class.Fun))
             {
-                if (!Add(node, FunctionDeclaration())) return null;
+                Add(node, FunctionDeclaration());
             }
             else if (Is(Token_Class.Class))
             {
-                if (!Add(node, ClassDeclaration())) return null;
+                Add(node, ClassDeclaration());
             }
             else
             {
                 SyntaxError("'var', 'val', 'fun' or 'class'");
+                InputPointer++;
+                while (InputPointer < TokenStream.Count && !IsTopLevelStart())
+                    InputPointer++;
+
                 return null;
             }
 
             return node;
         }
-        // Variable / Constant Declarations
-        // VariableDeclaration -> var Identifier VarTail
-        // VarTail             -> : Type InitOpt | = Expression
-        // InitOpt             -> = Expression | epsilon
-        // ConstantDeclaration -> val Identifier : Type = Expression
+
         Node VariableDeclaration()
         {
             Node node = new Node("VariableDeclaration");
 
-            if (!Add(node, match(Token_Class.Variable))) return null;
-            if (!Add(node, match(Token_Class.Identifier))) return null;
-            if (!Add(node, VarTail())) return null;
+            Add(node, match(Token_Class.Variable));
+            Add(node, match(Token_Class.Identifier));
+            Add(node, VarTail());
 
             return node;
         }
@@ -178,14 +215,14 @@ namespace JASON_Compiler
 
             if (Is(Token_Class.Colon))
             {
-                if (!Add(node, match(Token_Class.Colon))) return null;
-                if (!Add(node, Type())) return null;
-                if (!Add(node, InitOpt())) return null;
+                Add(node, match(Token_Class.Colon));
+                Add(node, Type());
+                Add(node, InitOpt());
             }
             else if (Is(Token_Class.AssignOp))
             {
-                if (!Add(node, match(Token_Class.AssignOp))) return null;
-                if (!Add(node, Expression())) return null;
+                Add(node, match(Token_Class.AssignOp));
+                Add(node, Expression());
             }
             else
             {
@@ -202,8 +239,13 @@ namespace JASON_Compiler
 
             if (Is(Token_Class.AssignOp))
             {
-                if (!Add(node, match(Token_Class.AssignOp))) return null;
-                if (!Add(node, Expression())) return null;
+                Add(node, match(Token_Class.AssignOp));
+                Add(node, Expression());
+            }
+            else if (IsExpressionStart() && !Is(Token_Class.Identifier))
+            {
+                SyntaxError("'=' before the initial value");
+                Add(node, Expression());
             }
             // else epsilon
 
@@ -214,19 +256,16 @@ namespace JASON_Compiler
         {
             Node node = new Node("ConstantDeclaration");
 
-            if (!Add(node, match(Token_Class.Val))) return null;
-            if (!Add(node, match(Token_Class.Identifier))) return null;
-            if (!Add(node, match(Token_Class.Colon))) return null;
-            if (!Add(node, Type())) return null;
-            if (!Add(node, match(Token_Class.AssignOp))) return null;
-            if (!Add(node, Expression())) return null;
+            Add(node, match(Token_Class.Val));
+            Add(node, match(Token_Class.Identifier));
+            Add(node, match(Token_Class.Colon));
+            Add(node, Type());
+            Add(node, match(Token_Class.AssignOp));
+            Add(node, Expression());
 
             return node;
         }
 
-        // ------------------------------------------------------------------
-        // Type -> Int | Float | Bool | Char | String | Array < Type > | Identifier
-        // ------------------------------------------------------------------
         Node Type()
         {
             Node node = new Node("Type");
@@ -243,14 +282,14 @@ namespace JASON_Compiler
                 current == Token_Class.Boolean || current == Token_Class.Character ||
                 current == Token_Class.String || current == Token_Class.Identifier)
             {
-                if (!Add(node, match(current))) return null;
+                Add(node, match(current));
             }
             else if (current == Token_Class.Array)
             {
-                if (!Add(node, match(Token_Class.Array))) return null;
-                if (!Add(node, match(Token_Class.LessThanOp))) return null;
-                if (!Add(node, Type())) return null;
-                if (!Add(node, match(Token_Class.GreaterThanOp))) return null;
+                Add(node, match(Token_Class.Array));
+                Add(node, match(Token_Class.LessThanOp));
+                Add(node, Type());
+                Add(node, match(Token_Class.GreaterThanOp));
             }
             else
             {
@@ -261,40 +300,18 @@ namespace JASON_Compiler
             return node;
         }
 
-        // ------------------------------------------------------------------
-        // Functions
-        // FunctionDeclaration -> fun Identifier ( ParameterList ) ReturnType Block
-        // ReturnType          -> : ReturnTypeValue | epsilon
-        // ReturnTypeValue     -> Type | Void
-        // ParameterList       -> Parameter ParameterTail | epsilon
-        // ParameterTail       -> , Parameter ParameterTail | epsilon
-        // Parameter           -> Identifier : Type
-        // ------------------------------------------------------------------
         Node FunctionDeclaration()
         {
             Node node = new Node("FunctionDeclaration");
 
-            if (!Add(node, match(Token_Class.Fun))) return null;
-            if (!Add(node, match(Token_Class.Identifier))) return null;
-            if (!Add(node, match(Token_Class.LParenthesis))) return null;
-            if (!Add(node, ParameterList())) return null;
-            if (!Add(node, match(Token_Class.RParenthesis))) return null;
-            if (!Add(node, ReturnType())) return null;
-            if (!Add(node, Block())) return null;
-
-            return node;
-        }
-
-        Node ReturnType()
-        {
-            Node node = new Node("ReturnType");
-
-            if (Is(Token_Class.Colon))
-            {
-                if (!Add(node, match(Token_Class.Colon))) return null;
-                if (!Add(node, ReturnTypeValue())) return null;
-            }
-            // else epsilon
+            Add(node, match(Token_Class.Fun));
+            Add(node, match(Token_Class.Identifier));
+            Add(node, match(Token_Class.LParenthesis));
+            Add(node, ParameterList());
+            Add(node, match(Token_Class.RParenthesis));
+            Add(node, match(Token_Class.Colon));
+            Add(node, ReturnTypeValue());
+            Add(node, Block());
 
             return node;
         }
@@ -305,11 +322,11 @@ namespace JASON_Compiler
 
             if (Is(Token_Class.Void))
             {
-                if (!Add(node, match(Token_Class.Void))) return null;
+                Add(node, match(Token_Class.Void));
             }
             else
             {
-                if (!Add(node, Type())) return null;
+                Add(node, Type());
             }
 
             return node;
@@ -321,8 +338,8 @@ namespace JASON_Compiler
 
             if (Is(Token_Class.Identifier))
             {
-                if (!Add(node, Parameter())) return null;
-                if (!Add(node, ParameterTail())) return null;
+                Add(node, Parameter());
+                Add(node, ParameterTail());
             }
             // else epsilon
 
@@ -335,9 +352,9 @@ namespace JASON_Compiler
 
             if (Is(Token_Class.Comma))
             {
-                if (!Add(node, match(Token_Class.Comma))) return null;
-                if (!Add(node, Parameter())) return null;
-                if (!Add(node, ParameterTail())) return null;
+                Add(node, match(Token_Class.Comma));
+                Add(node, Parameter());
+                Add(node, ParameterTail());
             }
             // else epsilon
 
@@ -348,31 +365,22 @@ namespace JASON_Compiler
         {
             Node node = new Node("Parameter");
 
-            if (!Add(node, match(Token_Class.Identifier))) return null;
-            if (!Add(node, match(Token_Class.Colon))) return null;
-            if (!Add(node, Type())) return null;
+            Add(node, match(Token_Class.Identifier));
+            Add(node, match(Token_Class.Colon));
+            Add(node, Type());
 
             return node;
         }
 
-        // ------------------------------------------------------------------
-        // Classes
-        // ClassDeclaration       -> class Identifier { ClassMemberList }
-        // ClassMemberList        -> ClassMember ClassMemberList | epsilon
-        // ClassMember            -> FieldDeclaration | FunctionDeclaration
-        //                         | ConstructorDeclaration
-        // FieldDeclaration       -> var Identifier : Type
-        // ConstructorDeclaration -> init ( ParameterList ) Block
-        // ------------------------------------------------------------------
         Node ClassDeclaration()
         {
             Node node = new Node("ClassDeclaration");
 
-            if (!Add(node, match(Token_Class.Class))) return null;
-            if (!Add(node, match(Token_Class.Identifier))) return null;
-            if (!Add(node, match(Token_Class.LBrace))) return null;
-            if (!Add(node, ClassMemberList())) return null;
-            if (!Add(node, match(Token_Class.RBrace))) return null;
+            Add(node, match(Token_Class.Class));
+            Add(node, match(Token_Class.Identifier));
+            Add(node, match(Token_Class.LBrace));
+            Add(node, ClassMemberList());
+            Add(node, match(Token_Class.RBrace));
 
             return node;
         }
@@ -381,10 +389,21 @@ namespace JASON_Compiler
         {
             Node node = new Node("ClassMemberList");
 
+            if (!IsClassMemberStart() && InputPointer < TokenStream.Count &&
+                !Is(Token_Class.RBrace) && !Is(Token_Class.Class))
+            {
+                SyntaxError("a class member ('var', 'fun' or 'init') or '}'");
+
+                InputPointer++;
+                while (InputPointer < TokenStream.Count && !IsClassMemberStart() &&
+                       !Is(Token_Class.RBrace) && !Is(Token_Class.Class))
+                    InputPointer++;
+            }
+
             if (IsClassMemberStart())
             {
-                if (!Add(node, ClassMember())) return null;
-                if (!Add(node, ClassMemberList())) return null;
+                Add(node, ClassMember());
+                Add(node, ClassMemberList());
             }
             // else epsilon
 
@@ -397,15 +416,15 @@ namespace JASON_Compiler
 
             if (Is(Token_Class.Variable))
             {
-                if (!Add(node, FieldDeclaration())) return null;
+                Add(node, FieldDeclaration());
             }
             else if (Is(Token_Class.Fun))
             {
-                if (!Add(node, FunctionDeclaration())) return null;
+                Add(node, FunctionDeclaration());
             }
             else if (Is(Token_Class.Init))
             {
-                if (!Add(node, ConstructorDeclaration())) return null;
+                Add(node, ConstructorDeclaration());
             }
             else
             {
@@ -420,10 +439,10 @@ namespace JASON_Compiler
         {
             Node node = new Node("FieldDeclaration");
 
-            if (!Add(node, match(Token_Class.Variable))) return null;
-            if (!Add(node, match(Token_Class.Identifier))) return null;
-            if (!Add(node, match(Token_Class.Colon))) return null;
-            if (!Add(node, Type())) return null;
+            Add(node, match(Token_Class.Variable));
+            Add(node, match(Token_Class.Identifier));
+            Add(node, match(Token_Class.Colon));
+            Add(node, Type());
 
             return node;
         }
@@ -432,24 +451,27 @@ namespace JASON_Compiler
         {
             Node node = new Node("ConstructorDeclaration");
 
-            if (!Add(node, match(Token_Class.Init))) return null;
-            if (!Add(node, match(Token_Class.LParenthesis))) return null;
-            if (!Add(node, ParameterList())) return null;
-            if (!Add(node, match(Token_Class.RParenthesis))) return null;
-            if (!Add(node, Block())) return null;
+            Add(node, match(Token_Class.Init));
+            Add(node, match(Token_Class.LParenthesis));
+            Add(node, ParameterList());
+            Add(node, match(Token_Class.RParenthesis));
+            Add(node, Block());
 
             return node;
         }
-        // Blocks and Statements
-        // Block         -> { StatementList }
-        // StatementList -> Statement StatementList | epsilon
         Node Block()
         {
             Node node = new Node("Block");
 
-            if (!Add(node, match(Token_Class.LBrace))) return null;
-            if (!Add(node, StatementList())) return null;
-            if (!Add(node, match(Token_Class.RBrace))) return null;
+            Add(node, match(Token_Class.LBrace));
+            Add(node, StatementList());
+
+            if (Is(Token_Class.RBrace))
+                Add(node, match(Token_Class.RBrace));
+            else if (Is(Token_Class.Else))
+                ReportError("Parsing Error: Missing '}' before 'else' (the block before it is not closed)");
+            else
+                ReportError("Parsing Error: Missing '}' to close the block, but found " + Found());
 
             return node;
         }
@@ -458,10 +480,30 @@ namespace JASON_Compiler
         {
             Node node = new Node("StatementList");
 
+            if (!IsStatementStart() && InputPointer < TokenStream.Count &&
+                !Is(Token_Class.RBrace) && !Is(Token_Class.Fun) &&
+                !Is(Token_Class.Class) && !Is(Token_Class.Init) &&
+                !Is(Token_Class.Else))
+            {
+                if (Is(Token_Class.RParenthesis))
+                    ReportError("Parsing Error: Unmatched ')' : there is no '(' for it");
+                else if (Is(Token_Class.RBracket))
+                    ReportError("Parsing Error: Unmatched ']' : there is no '[' for it");
+                else
+                    ReportError("Parsing Error: Unexpected " + Found() + " : expected a statement or '}'");
+
+                InputPointer++;
+                while (InputPointer < TokenStream.Count && !IsStatementStart() &&
+                       !Is(Token_Class.RBrace) && !Is(Token_Class.Fun) &&
+                       !Is(Token_Class.Class) && !Is(Token_Class.Init) &&
+                       !Is(Token_Class.Else))
+                    InputPointer++;
+            }
+
             if (IsStatementStart())
             {
-                if (!Add(node, Statement())) return null;
-                if (!Add(node, StatementList())) return null;
+                Add(node, Statement());
+                Add(node, StatementList());
             }
             // else epsilon
 
@@ -482,47 +524,43 @@ namespace JASON_Compiler
 
             if (current == Token_Class.Variable)
             {
-                if (!Add(node, VariableDeclaration())) return null;
+                Add(node, VariableDeclaration());
             }
             else if (current == Token_Class.Val)
             {
-                if (!Add(node, ConstantDeclaration())) return null;
+                Add(node, ConstantDeclaration());
             }
             else if (current == Token_Class.Identifier)
             {
-                if (!Add(node, IdentifierStatement())) return null;
+                Add(node, IdentifierStatement());
             }
             else if (current == Token_Class.If)
             {
-                if (!Add(node, IfStatement())) return null;
+                Add(node, IfStatement());
             }
             else if (current == Token_Class.While)
             {
-                if (!Add(node, WhileStatement())) return null;
+                Add(node, WhileStatement());
             }
             else if (current == Token_Class.For)
             {
-                if (!Add(node, ForStatement())) return null;
+                Add(node, ForStatement());
             }
             else if (current == Token_Class.Return)
             {
-                if (!Add(node, ReturnStatement())) return null;
+                Add(node, ReturnStatement());
             }
             else if (current == Token_Class.Break)
             {
-                if (!Add(node, BreakStatement())) return null;
+                Add(node, BreakStatement());
             }
             else if (current == Token_Class.Continue)
             {
-                if (!Add(node, ContinueStatement())) return null;
+                Add(node, ContinueStatement());
             }
             else if (current == Token_Class.Print)
             {
-                if (!Add(node, PrintStatement())) return null;
-            }
-            else if (current == Token_Class.LBrace)
-            {
-                if (!Add(node, Block())) return null;
+                Add(node, PrintStatement());
             }
             else
             {
@@ -533,135 +571,113 @@ namespace JASON_Compiler
             return node;
         }
 
-        // IfStatement -> if Expression Block ElseClause
         Node IfStatement()
         {
             Node node = new Node("IfStatement");
 
-            if (!Add(node, match(Token_Class.If))) return null;
-            if (!Add(node, Expression())) return null;
-            if (!Add(node, Block())) return null;
-            if (!Add(node, ElseClause())) return null;
+            Add(node, match(Token_Class.If));
+            Add(node, Expression());
+            Add(node, Block());
+            Add(node, ElseClause());
 
             return node;
         }
 
-        // ElseClause -> else Block | epsilon
         Node ElseClause()
         {
             Node node = new Node("ElseClause");
 
             if (Is(Token_Class.Else))
             {
-                if (!Add(node, match(Token_Class.Else))) return null;
-                if (!Add(node, Block())) return null;
+                Add(node, match(Token_Class.Else));
+                Add(node, Block());
             }
             // else epsilon
 
             return node;
         }
 
-        // WhileStatement -> while Expression Block
         Node WhileStatement()
         {
             Node node = new Node("WhileStatement");
 
-            if (!Add(node, match(Token_Class.While))) return null;
-            if (!Add(node, Expression())) return null;
-            if (!Add(node, Block())) return null;
+            Add(node, match(Token_Class.While));
+            Add(node, Expression());
+            Add(node, Block());
 
             return node;
         }
 
-        // ForStatement -> for Identifier in Expression RangeOpt Block
         Node ForStatement()
         {
             Node node = new Node("ForStatement");
 
-            if (!Add(node, match(Token_Class.For))) return null;
-            if (!Add(node, match(Token_Class.Identifier))) return null;
-            if (!Add(node, match(Token_Class.In))) return null;
-            if (!Add(node, Expression())) return null;
-            if (!Add(node, RangeOpt())) return null;
-            if (!Add(node, Block())) return null;
+            Add(node, match(Token_Class.For));
+            Add(node, match(Token_Class.Identifier));
+            Add(node, match(Token_Class.In));
+            Add(node, Expression());
+            Add(node, RangeOpt());
+            Add(node, Block());
 
             return node;
         }
-
-        // RangeOpt -> .. Expression | epsilon
         Node RangeOpt()
         {
             Node node = new Node("RangeOpt");
 
             if (Is(Token_Class.RangeOp))
             {
-                if (!Add(node, match(Token_Class.RangeOp))) return null;
-                if (!Add(node, Expression())) return null;
+                Add(node, match(Token_Class.RangeOp));
+                Add(node, Expression());
             }
             // else epsilon
 
             return node;
         }
 
-        // ReturnStatement -> return Expression
         Node ReturnStatement()
         {
             Node node = new Node("ReturnStatement");
 
-            if (!Add(node, match(Token_Class.Return))) return null;
-            if (!Add(node, Expression())) return null;
+            Add(node, match(Token_Class.Return));
+            Add(node, Expression());
 
             return node;
         }
-
-        // PrintStatement -> print ( Expression )
         Node PrintStatement()
         {
             Node node = new Node("PrintStatement");
 
-            if (!Add(node, match(Token_Class.Print))) return null;
-            if (!Add(node, match(Token_Class.LParenthesis))) return null;
-            if (!Add(node, Expression())) return null;
-            if (!Add(node, match(Token_Class.RParenthesis))) return null;
+            Add(node, match(Token_Class.Print));
+            Add(node, match(Token_Class.LParenthesis));
+            Add(node, Expression());
+            Add(node, match(Token_Class.RParenthesis));
 
             return node;
         }
 
-        // BreakStatement -> break
         Node BreakStatement()
         {
             Node node = new Node("BreakStatement");
 
-            if (!Add(node, match(Token_Class.Break))) return null;
+            Add(node, match(Token_Class.Break));
 
             return node;
         }
-
-        // ContinueStatement -> continue
         Node ContinueStatement()
         {
             Node node = new Node("ContinueStatement");
 
-            if (!Add(node, match(Token_Class.Continue))) return null;
+            Add(node, match(Token_Class.Continue));
 
             return node;
         }
-        // Identifier statements
-        // IdentifierStatement     -> Identifier IdentifierStatementTail
-        // IdentifierStatementTail -> = Expression
-        //                          | . Identifier IdentifierStatementTail
-        //                          | [ Expression ] IdentifierStatementTail
-        //                          | ( ArgumentList ) CallTail
-        // CallTail                -> . Identifier CallTail
-        //                          | [ Expression ] CallTail
-        //                          | ( ArgumentList ) CallTail
-        //                          | epsilon
         Node IdentifierStatement()
         {
             Node node = new Node("IdentifierStatement");
 
-            if (!Add(node, match(Token_Class.Identifier))) return null;
-            if (!Add(node, IdentifierStatementTail())) return null;
+            Add(node, match(Token_Class.Identifier));
+            Add(node, IdentifierStatementTail());
 
             return node;
         }
@@ -672,28 +688,38 @@ namespace JASON_Compiler
 
             if (Is(Token_Class.AssignOp))
             {
-                if (!Add(node, match(Token_Class.AssignOp))) return null;
-                if (!Add(node, Expression())) return null;
+                Add(node, match(Token_Class.AssignOp));
+                Add(node, Expression());
             }
             else if (Is(Token_Class.Dot))
             {
-                if (!Add(node, match(Token_Class.Dot))) return null;
-                if (!Add(node, match(Token_Class.Identifier))) return null;
-                if (!Add(node, IdentifierStatementTail())) return null;
+                Add(node, match(Token_Class.Dot));
+                Add(node, match(Token_Class.Identifier));
+                Add(node, MemberStmtTail());
             }
             else if (Is(Token_Class.LBracket))
             {
-                if (!Add(node, match(Token_Class.LBracket))) return null;
-                if (!Add(node, Expression())) return null;
-                if (!Add(node, match(Token_Class.RBracket))) return null;
-                if (!Add(node, IdentifierStatementTail())) return null;
+                Add(node, match(Token_Class.LBracket));
+                Add(node, Expression());
+                Add(node, match(Token_Class.RBracket));
+                Add(node, match(Token_Class.AssignOp));
+                Add(node, Expression());
             }
             else if (Is(Token_Class.LParenthesis))
             {
-                if (!Add(node, match(Token_Class.LParenthesis))) return null;
-                if (!Add(node, ArgumentList())) return null;
-                if (!Add(node, match(Token_Class.RParenthesis))) return null;
-                if (!Add(node, CallTail())) return null;
+                Add(node, match(Token_Class.LParenthesis));
+                Add(node, ArgumentList());
+                Add(node, match(Token_Class.RParenthesis));
+            }
+            else if (Is(Token_Class.Colon))
+            {
+                ReportError("Parsing Error: Missing 'var' or 'val' before '"
+                    + TokenStream[InputPointer - 1].lex
+                    + "' : a declaration must start with 'var' or 'val'");
+
+                Add(node, match(Token_Class.Colon));
+                Add(node, Type());
+                Add(node, InitOpt());
             }
             else
             {
@@ -704,50 +730,36 @@ namespace JASON_Compiler
             return node;
         }
 
-        Node CallTail()
+        Node MemberStmtTail()
         {
-            Node node = new Node("CallTail");
+            Node node = new Node("MemberStmtTail");
 
-            if (Is(Token_Class.Dot))
+            if (Is(Token_Class.AssignOp))
             {
-                if (!Add(node, match(Token_Class.Dot))) return null;
-                if (!Add(node, match(Token_Class.Identifier))) return null;
-                if (!Add(node, CallTail())) return null;
-            }
-            else if (Is(Token_Class.LBracket))
-            {
-                if (!Add(node, match(Token_Class.LBracket))) return null;
-                if (!Add(node, Expression())) return null;
-                if (!Add(node, match(Token_Class.RBracket))) return null;
-                if (!Add(node, CallTail())) return null;
+                Add(node, match(Token_Class.AssignOp));
+                Add(node, Expression());
             }
             else if (Is(Token_Class.LParenthesis))
             {
-                if (!Add(node, match(Token_Class.LParenthesis))) return null;
-                if (!Add(node, ArgumentList())) return null;
-                if (!Add(node, match(Token_Class.RParenthesis))) return null;
-                if (!Add(node, CallTail())) return null;
+                Add(node, match(Token_Class.LParenthesis));
+                Add(node, ArgumentList());
+                Add(node, match(Token_Class.RParenthesis));
             }
-            // else epsilon
+            else
+            {
+                SyntaxError("'=' or '('");
+                return null;
+            }
 
             return node;
         }
-        // Expressions
-        // Expression   -> AdditiveExpr RelTail
-        // RelTail      -> RelOp AdditiveExpr | epsilon
-        // RelOp        -> == | != | < | > | <= | >=
-        // AdditiveExpr -> MultExpr AddTail
-        // AddTail      -> + MultExpr AddTail | - MultExpr AddTail | epsilon
-        // MultExpr     -> UnaryExpr MultTail
-        // MultTail     -> * UnaryExpr MultTail | / UnaryExpr MultTail
-        //               | % UnaryExpr MultTail | epsilon
-        // UnaryExpr    -> + UnaryExpr | - UnaryExpr | PostfixExpr
+
         Node Expression()
         {
             Node node = new Node("Expression");
 
-            if (!Add(node, AdditiveExpr())) return null;
-            if (!Add(node, RelTail())) return null;
+            Add(node, AdditiveExpr());
+            Add(node, RelTail());
 
             return node;
         }
@@ -758,8 +770,8 @@ namespace JASON_Compiler
 
             if (IsRelOp())
             {
-                if (!Add(node, RelOp())) return null;
-                if (!Add(node, AdditiveExpr())) return null;
+                Add(node, RelOp());
+                Add(node, AdditiveExpr());
             }
             // else epsilon
 
@@ -772,7 +784,7 @@ namespace JASON_Compiler
 
             if (IsRelOp())
             {
-                if (!Add(node, match(TokenStream[InputPointer].token_type))) return null;
+                Add(node, match(TokenStream[InputPointer].token_type));
             }
             else
             {
@@ -787,8 +799,8 @@ namespace JASON_Compiler
         {
             Node node = new Node("AdditiveExpr");
 
-            if (!Add(node, MultExpr())) return null;
-            if (!Add(node, AddTail())) return null;
+            Add(node, MultExpr());
+            Add(node, AddTail());
 
             return node;
         }
@@ -799,11 +811,28 @@ namespace JASON_Compiler
 
             if (Is(Token_Class.PlusOp) || Is(Token_Class.MinusOp))
             {
-                if (!Add(node, match(TokenStream[InputPointer].token_type))) return null;
-                if (!Add(node, MultExpr())) return null;
-                if (!Add(node, AddTail())) return null;
+                Add(node, AddOp());
+                Add(node, MultExpr());
+                Add(node, AddTail());
             }
             // else epsilon
+
+            return node;
+        }
+
+        Node AddOp()
+        {
+            Node node = new Node("AddOp");
+
+            if (Is(Token_Class.PlusOp) || Is(Token_Class.MinusOp))
+            {
+                Add(node, match(TokenStream[InputPointer].token_type));
+            }
+            else
+            {
+                SyntaxError("'+' or '-'");
+                return null;
+            }
 
             return node;
         }
@@ -812,8 +841,8 @@ namespace JASON_Compiler
         {
             Node node = new Node("MultExpr");
 
-            if (!Add(node, UnaryExpr())) return null;
-            if (!Add(node, MultTail())) return null;
+            Add(node, UnaryExpr());
+            Add(node, MultTail());
 
             return node;
         }
@@ -824,11 +853,28 @@ namespace JASON_Compiler
 
             if (Is(Token_Class.MultiplyOp) || Is(Token_Class.DivideOp) || Is(Token_Class.ModOp))
             {
-                if (!Add(node, match(TokenStream[InputPointer].token_type))) return null;
-                if (!Add(node, UnaryExpr())) return null;
-                if (!Add(node, MultTail())) return null;
+                Add(node, MulOp());
+                Add(node, UnaryExpr());
+                Add(node, MultTail());
             }
             // else epsilon
+
+            return node;
+        }
+
+        Node MulOp()
+        {
+            Node node = new Node("MulOp");
+
+            if (Is(Token_Class.MultiplyOp) || Is(Token_Class.DivideOp) || Is(Token_Class.ModOp))
+            {
+                Add(node, match(TokenStream[InputPointer].token_type));
+            }
+            else
+            {
+                SyntaxError("'*', '/' or '%'");
+                return null;
+            }
 
             return node;
         }
@@ -837,68 +883,40 @@ namespace JASON_Compiler
         {
             Node node = new Node("UnaryExpr");
 
-            if (Is(Token_Class.PlusOp) || Is(Token_Class.MinusOp))
+            if (Is(Token_Class.MinusOp))
             {
-                if (!Add(node, match(TokenStream[InputPointer].token_type))) return null;
-                if (!Add(node, UnaryExpr())) return null;
+                Add(node, match(Token_Class.MinusOp));
+                Add(node, SignedNum());
             }
             else
             {
-                if (!Add(node, PostfixExpr())) return null;
+                Add(node, Primary());
             }
 
             return node;
         }
 
-        // ------------------------------------------------------------------
-        // Postfix and Primary
-        // PostfixExpr -> Primary PostfixTail
-        // PostfixTail -> ( ArgumentList ) PostfixTail
-        //              | [ Expression ] PostfixTail
-        //              | . Identifier PostfixTail | epsilon
-        // ------------------------------------------------------------------
-        Node PostfixExpr()
+        Node SignedNum()
         {
-            Node node = new Node("PostfixExpr");
+            Node node = new Node("SignedNum");
 
-            if (!Add(node, Primary())) return null;
-            if (!Add(node, PostfixTail())) return null;
+            if (Is(Token_Class.IntegerLiteral))
+            {
+                Add(node, match(Token_Class.IntegerLiteral));
+            }
+            else if (Is(Token_Class.FloatLiteral))
+            {
+                Add(node, match(Token_Class.FloatLiteral));
+            }
+            else
+            {
+                SyntaxError("an integer or float literal");
+                return null;
+            }
 
             return node;
         }
 
-        Node PostfixTail()
-        {
-            Node node = new Node("PostfixTail");
-
-            if (Is(Token_Class.LParenthesis))
-            {
-                if (!Add(node, match(Token_Class.LParenthesis))) return null;
-                if (!Add(node, ArgumentList())) return null;
-                if (!Add(node, match(Token_Class.RParenthesis))) return null;
-                if (!Add(node, PostfixTail())) return null;
-            }
-            else if (Is(Token_Class.LBracket))
-            {
-                if (!Add(node, match(Token_Class.LBracket))) return null;
-                if (!Add(node, Expression())) return null;
-                if (!Add(node, match(Token_Class.RBracket))) return null;
-                if (!Add(node, PostfixTail())) return null;
-            }
-            else if (Is(Token_Class.Dot))
-            {
-                if (!Add(node, match(Token_Class.Dot))) return null;
-                if (!Add(node, match(Token_Class.Identifier))) return null;
-                if (!Add(node, PostfixTail())) return null;
-            }
-            // else epsilon
-
-            return node;
-        }
-
-        // Primary -> Identifier | IntegerLiteral | FloatLiteral | StringLiteral
-        //          | CharLiteral | true | false | null | ( Expression )
-        //          | ArrayLiteral | new Identifier ( ArgumentList ) | input ( )
         Node Primary()
         {
             Node node = new Node("Primary");
@@ -911,36 +929,41 @@ namespace JASON_Compiler
 
             Token_Class current = TokenStream[InputPointer].token_type;
 
-            if (current == Token_Class.Identifier || current == Token_Class.IntegerLiteral ||
+            if (current == Token_Class.Identifier)
+            {
+                Add(node, match(Token_Class.Identifier));
+                Add(node, PrimaryIDTail());
+            }
+            else if (current == Token_Class.IntegerLiteral ||
                 current == Token_Class.FloatLiteral || current == Token_Class.StringLiteral ||
                 current == Token_Class.CharLiteral || current == Token_Class.True ||
                 current == Token_Class.False || current == Token_Class.Null)
             {
-                if (!Add(node, match(current))) return null;
+                Add(node, match(current));
             }
             else if (current == Token_Class.LParenthesis)
             {
-                if (!Add(node, match(Token_Class.LParenthesis))) return null;
-                if (!Add(node, Expression())) return null;
-                if (!Add(node, match(Token_Class.RParenthesis))) return null;
+                Add(node, match(Token_Class.LParenthesis));
+                Add(node, Expression());
+                Add(node, match(Token_Class.RParenthesis));
             }
             else if (current == Token_Class.LBracket)
             {
-                if (!Add(node, ArrayLiteral())) return null;
+                Add(node, ArrayLiteral());
             }
             else if (current == Token_Class.New)
             {
-                if (!Add(node, match(Token_Class.New))) return null;
-                if (!Add(node, match(Token_Class.Identifier))) return null;
-                if (!Add(node, match(Token_Class.LParenthesis))) return null;
-                if (!Add(node, ArgumentList())) return null;
-                if (!Add(node, match(Token_Class.RParenthesis))) return null;
+                Add(node, match(Token_Class.New));
+                Add(node, match(Token_Class.Identifier));
+                Add(node, match(Token_Class.LParenthesis));
+                Add(node, ArgumentList());
+                Add(node, match(Token_Class.RParenthesis));
             }
             else if (current == Token_Class.Input)
             {
-                if (!Add(node, match(Token_Class.Input))) return null;
-                if (!Add(node, match(Token_Class.LParenthesis))) return null;
-                if (!Add(node, match(Token_Class.RParenthesis))) return null;
+                Add(node, match(Token_Class.Input));
+                Add(node, match(Token_Class.LParenthesis));
+                Add(node, match(Token_Class.RParenthesis));
             }
             else
             {
@@ -951,83 +974,101 @@ namespace JASON_Compiler
             return node;
         }
 
-        // ArrayLiteral -> [ ArgumentList ]
-        Node ArrayLiteral()
+        Node PrimaryIDTail()
         {
-            Node node = new Node("ArrayLiteral");
+            Node node = new Node("PrimaryIDTail");
 
-            if (!Add(node, match(Token_Class.LBracket))) return null;
-            if (!Add(node, ArgumentList())) return null;
-            if (!Add(node, match(Token_Class.RBracket))) return null;
+            if (Is(Token_Class.LParenthesis))
+            {
+                Add(node, match(Token_Class.LParenthesis));
+                Add(node, ArgumentList());
+                Add(node, match(Token_Class.RParenthesis));
+            }
+            else if (Is(Token_Class.LBracket))
+            {
+                Add(node, match(Token_Class.LBracket));
+                Add(node, Expression());
+                Add(node, match(Token_Class.RBracket));
+            }
+            else if (Is(Token_Class.Dot))
+            {
+                Add(node, match(Token_Class.Dot));
+                Add(node, match(Token_Class.Identifier));
+                Add(node, PrimaryMemberTail());
+            }
+            // else epsilon
 
             return node;
         }
 
-        // ArgumentList -> Expression ArgumentTail | epsilon
+        Node PrimaryMemberTail()
+        {
+            Node node = new Node("PrimaryMemberTail");
+
+            if (Is(Token_Class.LParenthesis))
+            {
+                Add(node, match(Token_Class.LParenthesis));
+                Add(node, ArgumentList());
+                Add(node, match(Token_Class.RParenthesis));
+            }
+            // else epsilon
+
+            return node;
+        }
+
+        Node ArrayLiteral()
+        {
+            Node node = new Node("ArrayLiteral");
+
+            Add(node, match(Token_Class.LBracket));
+            Add(node, ArgumentList());
+            Add(node, match(Token_Class.RBracket));
+
+            return node;
+        }
+
         Node ArgumentList()
         {
             Node node = new Node("ArgumentList");
 
             if (IsExpressionStart())
             {
-                if (!Add(node, Expression())) return null;
-                if (!Add(node, ArgumentTail())) return null;
+                Add(node, Expression());
+                Add(node, ArgumentTail());
             }
             // else epsilon
 
             return node;
         }
 
-        // ArgumentTail -> , Expression ArgumentTail | epsilon
         Node ArgumentTail()
         {
             Node node = new Node("ArgumentTail");
 
             if (Is(Token_Class.Comma))
             {
-                if (!Add(node, match(Token_Class.Comma))) return null;
-                if (!Add(node, Expression())) return null;
-                if (!Add(node, ArgumentTail())) return null;
+                Add(node, match(Token_Class.Comma));
+                Add(node, Expression());
+                Add(node, ArgumentTail());
             }
             // else epsilon
 
             return node;
         }
 
-        // ------------------------------------------------------------------
-        // match (unchanged)
-        // ------------------------------------------------------------------
         public Node match(Token_Class ExpectedToken)
         {
-
-            if (InputPointer < TokenStream.Count)
+            if (InputPointer < TokenStream.Count &&
+                ExpectedToken == TokenStream[InputPointer].token_type)
             {
-                if (ExpectedToken == TokenStream[InputPointer].token_type)
-                {
-                    InputPointer++;
-                    Node newNode = new Node(ExpectedToken.ToString());
-
-                    return newNode;
-
-                }
-
-                else
-                {
-                    Errors.Error_List.Add("Parsing Error: Expected "
-                        + ExpectedToken.ToString() + " and " +
-                        TokenStream[InputPointer].token_type.ToString() +
-                        "  found\r\n");
-                    // InputPointer++;
-                    return null;
-                }
+                
+                Node newNode = new Node(ExpectedToken.ToString(), TokenStream[InputPointer].lex);
+                   InputPointer++;
+                return newNode;
             }
-            else
-            {
-                Errors.Error_List.Add("Parsing Error: Expected "
-                        + ExpectedToken.ToString() + "\r\n");
-                InputPointer++;
-                return null;
-            }
+
+            SyntaxError(Pretty(ExpectedToken));
+            return null;
         }
 
         public static TreeNode PrintParseTree(Node root)
